@@ -125,6 +125,6 @@ npm run smoke     # headless boot, self-test, perf budgets, screenshot baseline
 
 ## Credits and licenses
 
-- Code: MIT (see [LICENSE](LICENSE)).
+- Code: MIT LICENSE.
 - Third-party assets keep their own licenses; every attribution-required asset is listed in [ATTRIBUTION.md](ATTRIBUTION.md), generated from `tools/catalog.json`.
-- Cipher City is an independent parody project built on the MIT-licensed open-source game *Grand Theft GPU*. It is not affiliated with, endorsed by, or sponsored by Rockstar Games or Take-Two Interactive; all third-party trademarks belong to their owners.
+
