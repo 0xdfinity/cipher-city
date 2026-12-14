@@ -1,0 +1,429 @@
+#!/usr/bin/env node
+// Fast static checks (zero npm deps, < 1 s): asset URLs exist, street/path graphs connected,
+// spawn/mission Right-of-Way clearance, corner kerbs off every carriageway, ped navmesh rules, no real-world names in visible text.
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const A = path.join(ROOT, 'public/assets/gt-gpu');
+const fails = [];
+const fail = (m) => fails.push(m);
+const t0 = Date.now();
+
+const srcFiles = [];
+(function walk(d) { for (const f of fs.readdirSync(d)) { const p = path.join(d, f); if (fs.statSync(p).isDirectory()) walk(p); else if (/\.(js|css|html)$/.test(f)) srcFiles.push(p); } })(path.join(ROOT, 'src'));
+srcFiles.push(path.join(ROOT, 'index.html'));
+const src = Object.fromEntries(srcFiles.map((f) => [f, fs.readFileSync(f, 'utf8')]));
+
+// 1. asset URLs: literal asset paths + id lists expanded through their URL templates
+let nAssets = 0;
+for (const [f, s] of Object.entries(src)) {
+  for (const m of s.matchAll(/['"`]((?:\/assets\/gt-gpu\/)?[\w\-./]+\.(?:glb|jpg|png|ogg|wav|mp3|ttf))['"`]/g)) {
+    let p = m[1].replace(/^\/assets\/gt-gpu\//, '');
+    if (p.includes('${')) continue;
+    if (!/^(sf-city|rocketbox|quaternius|vehicles|kenney|usdcraft|gpu|trees|polyhaven|ambientcg|audio|music|google-fonts)/.test(p)) continue;
+    nAssets++;
+    if (!fs.existsSync(path.join(A, p))) fail(`missing asset ${p} (${path.relative(ROOT, f)})`);
+  }
+}
+const ids = (re, s) => [...s.matchAll(re)].map((m) => m[1]);
+const all = Object.values(src).join('\n');
+for (const id of new Set([...ids(/avatar: '([\w-]+)'/g, all), ...ids(/Avatar\.create\('([\w-]+)'/g, all), ...ids(/'((?:male|female|business|sports|delivery)-[\w-]+-\d\d)'/g, all)])) {
+  nAssets++;
+  if (!fs.existsSync(path.join(A, `rocketbox-avatars/objects/${id}/${id}.glb`))) fail(`missing avatar ${id}`);
+}
+for (const id of new Set([...ids(/(?:idle|talk): '([mf]-[\w-]+)'/g, all), ...ids(/'([mf]-idle-[\w-]+)'/g, all), ...ids(/setIdle\('([mf]-[\w-]+)'/g, all)])) {
+  nAssets++;
+  if (!fs.existsSync(path.join(A, `rocketbox-motions/objects/${id}/${id}.glb`))) fail(`missing motion ${id}`);
+}
+// Neighbourhood motion decks (systems/pedMood.js) store sex-agnostic base names and prefix them at pick time:
+// both the f- and m- GLB must exist for every [ 'base', weight ] entry.
+const moodSrc = src[path.join(ROOT, 'src/systems/pedMood.js')];
+if (moodSrc) {
+  for (const base of new Set(ids(/\[\s*'([a-z0-9]+(?:-[a-z0-9]+)+)'\s*,/g, moodSrc))) {
+    for (const sex of ['f', 'm']) {
+      nAssets++;
+      const id = `${sex}-${base}`;
+      if (!fs.existsSync(path.join(A, `rocketbox-motions/objects/${id}/${id}.glb`))) fail(`missing motion ${id} (pedMood deck)`);
+    }
+  }
+}
+// Neighbourhood-tinted emote pools (entities/avatar.js EMOTE_TAG_POOLS) are also sex-agnostic base names.
+const avatarSrc = src[path.join(ROOT, 'src/entities/avatar.js')] || '';
+const poolBlock = (avatarSrc.match(/export const EMOTE_TAG_POOLS = \{[\s\S]*?\n\};/) || [''])[0];
+for (const base of new Set(ids(/'([a-z0-9]+(?:-[a-z0-9]+)+)'/g, poolBlock))) {
+  for (const sex of ['f', 'm']) {
+    nAssets++;
+    const id = `${sex}-${base}`;
+    if (!fs.existsSync(path.join(A, `rocketbox-motions/objects/${id}/${id}.glb`))) fail(`missing motion ${id} (EMOTE_TAG_POOLS)`);
+  }
+}
+
+// 2. graphs connected (largest component share)
+function component(edges, ok) {
+  const adj = new Map();
+  for (const e of edges) { if (!ok(e)) continue; for (const [a, b] of [[e.from, e.to], [e.to, e.from]]) { if (!adj.has(a)) adj.set(a, []); adj.get(a).push(b); } }
+  const seen = new Set(); let best = 0;
+  for (const n of adj.keys()) {
+    if (seen.has(n)) continue;
+    let c = 0; const st = [n]; seen.add(n);
+    while (st.length) { const x = st.pop(); c++; for (const y of adj.get(x)) if (!seen.has(y)) { seen.add(y); st.push(y); } }
+    best = Math.max(best, c);
+  }
+  return { best, total: adj.size };
+}
+const streets = JSON.parse(fs.readFileSync(path.join(A, 'sf-city/streets.json')));
+const paths = JSON.parse(fs.readFileSync(path.join(A, 'sf-city/paths.json')));
+const buildings = JSON.parse(fs.readFileSync(path.join(A, 'sf-city/buildings.json')));
+const DRIVE = new Set(['primary', 'secondary', 'tertiary', 'residential', 'unclassified', 'living_street', 'primary_link', 'secondary_link', 'tertiary_link']);
+const drivable = (e) => DRIVE.has(e.class) && !e.tunnel && !e.layer && !e.bridge && e.access !== false && e.access !== 'private';
+const sc = component(streets.edges, drivable);
+if (sc.best / sc.total < 0.85) fail(`street graph fragmented: largest component ${sc.best}/${sc.total}`);
+const pc = component(paths.edges, (e) => e.class === 'footway' || e.class === 'pedestrian');
+if (pc.best / pc.total < 0.5) fail(`path graph fragmented: largest component ${pc.best}/${pc.total}`);
+
+// 3. Right-of-Way clearance of spawn + opening mission placements (mirrors src/boot/game.js + missions.js)
+const dEdges = streets.edges.filter(drivable);
+function nearest(x, z) {
+  let best = null;
+  for (const e of dEdges) for (let i = 0; i < e.polyline.length - 1; i++) {
+    const a = e.polyline[i], b = e.polyline[i + 1];
+    const dx = b[0] - a[0], dz = b[2] - a[2], l2 = dx * dx + dz * dz || 1;
+    let t = ((x - a[0]) * dx + (z - a[2]) * dz) / l2; t = Math.max(0, Math.min(1, t));
+    const qx = a[0] + dx * t, qz = a[2] + dz * t, d = Math.hypot(x - qx, z - qz);
+    if (!best || d < best.d) best = { d, e, i, t, qx, qz, dx: dx / Math.sqrt(l2), dz: dz / Math.sqrt(l2) };
+  }
+  return best;
+}
+const rowClear = (x, z) => { let m = 1e9; for (const e of dEdges) { const w = (e.width_m || 8) / 2; for (let i = 0; i < e.polyline.length - 1; i++) { const a = e.polyline[i], b = e.polyline[i + 1]; const dx = b[0] - a[0], dz = b[2] - a[2], l2 = dx * dx + dz * dz || 1; let t = ((x - a[0]) * dx + (z - a[2]) * dz) / l2; t = Math.max(0, Math.min(1, t)); m = Math.min(m, Math.hypot(x - a[0] - dx * t, z - a[2] - dz * t) - w); } } return m; };
+const { hash01, pointInPoly } = await import(path.join(ROOT, 'src/utils/math.js'));
+const inBuilding = (x, z) => buildings.some((b) => b.type !== 'roof' && b.footprint && pointInPoly(x, z, b.footprint));
+const n0 = nearest(8, -84);
+const e = n0.e, half = (e.width_m || 8) / 2;
+let acc = 0, P = null;
+for (let i = 0; i < e.polyline.length - 1 && !P; i++) {
+  const a = e.polyline[i], b = e.polyline[i + 1], l = Math.hypot(b[0] - a[0], b[2] - a[2]);
+  if (acc + l >= 20 || i === e.polyline.length - 2) { const t = Math.min(1, (20 - acc) / l); P = { x: a[0] + (b[0] - a[0]) * t, z: a[2] + (b[2] - a[2]) * t, dx: (b[0] - a[0]) / l, dz: (b[2] - a[2]) / l }; }
+  acc += l;
+}
+const fx = P.dx, fz = P.dz, rx = -fz, rz = fx;
+const sx = P.x + rx * (half + 1.7), sz = P.z + rz * (half + 1.7);
+const place = { spawn: [sx, sz], vc: [sx + fx * 15 + rx * 1.3, sz + fz * 15 + rz * 1.3], gpu: [sx + fx * 21 - rx * (half * 2 + 3.9), sz + fz * 21 - rz * (half * 2 + 3.9)] };
+for (const [k, [x, z]] of Object.entries(place)) {
+  const c = rowClear(x, z);
+  if (c < 0.15 + 0.3) fail(`${k} inside Right-of-Way keep-out (clearance ${c.toFixed(2)} m)`);
+  if (inBuilding(x, z)) fail(`${k} inside a building footprint`);
+}
+
+// 4. carriageway geometry: no raised corner slab may sit on any street's lanes (it would be a step across that street's
+// lanes). Uses the game's own RoadNet + cornerKerbs
+// and samples every corner cell on a 6 x 6 grid, denser than the game's own build-time test.
+const { RoadNet } = await import(path.join(ROOT, 'src/world/roadnet.js'));
+const { cornerKerbs, quadOnRoad, sidewalkPieces, offPt, lerpSt, ROW_TOL } = await import(path.join(ROOT, 'src/world/corners.js'));
+const { WALK_W, TURN_R, MAX_GRADE } = await import(path.join(ROOT, 'src/world/roadnet.js'));
+// with the building footprints, as the game builds it: RoadNet fits street widths between the buildings
+const { footprintsFrom } = await import(path.join(ROOT, 'src/world/setback.js'));
+const rnet = new RoadNet(streets, footprintsFrom(buildings, hash01));
+let gradeBad = 0;
+for (const e of rnet.edges) for (let i = 1; i < e.pts.length; i++) {
+  const a = e.pts[i - 1], b = e.pts[i], horizontal = Math.hypot(b.x - a.x, b.z - a.z);
+  if (Math.abs(b.y - a.y) > horizontal * MAX_GRADE + 1e-6) gradeBad++;
+}
+if (gradeBad) fail(`${gradeBad} built carriageway segments exceed ${MAX_GRADE * 100}% grade`);
+console.log(`grade guard: ${rnet.gradeStats.clamped} clamped, ${rnet.gradeStats.dropped} dropped, ${gradeBad} over ${MAX_GRADE * 100}%`);
+// ...and sets every footprint back behind the carriageway + sidewalk band (setback.js): sample every wall each 0.5 m
+// (ends included); none may stand on a carriageway, and none inside the WALK_W sidewalk band (was: 0.1 % allowed
+// within 3 m, and 101 buildings stood 2.8-3.6 m off; now zero tolerance)
+let wallN = 0, wallRoad = 0, wallBand = 0, wallWorst = 1e9;
+const bandBld = new Set();
+for (const f of rnet.footprints) for (let i = 0; i < f.fp.length; i++) {
+  const a = f.fp[i], b = f.fp[(i + 1) % f.fp.length], n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 0.5));
+  for (let k = 0; k <= n; k++) {
+    const t = k / n, r = rnet.rowClearance(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+    wallN++; wallWorst = Math.min(wallWorst, r);
+    if (r < 0) wallRoad++; else if (r < WALK_W) { wallBand++; bandBld.add(f); }
+  }
+}
+if (wallRoad) fail(`${wallRoad} building-wall samples on a carriageway (setback regressed)`);
+if (wallBand) fail(`${wallBand} of ${wallN} building-wall samples (${bandBld.size} buildings) within the ${WALK_W} m sidewalk band of a carriageway (setback regressed)`);
+// Every raised surface is re-measured point by point with RoadNet.rowClearance (independent of the exact
+// polygon test the build uses) and may not reach onto a carriageway by more than ROW_TOL (5 mm float slack): no
+// allowance. A sample count, the worst depth and where, per kind of surface.
+const roadHits = {};
+const onRoad = (kind, x, z) => {
+  const r = rnet.rowClearance(x, z), h = (roadHits[kind] ??= { n: 0, bad: 0, worst: 0, at: null });
+  h.n++;
+  if (r < -ROW_TOL) { h.bad++; if (r < h.worst) { h.worst = r; h.at = [x.toFixed(1), z.toFixed(1)]; } }
+};
+// a quad [a, b, c, d] ([x, z] corners) sampled on an (nu+1) x (nv+1) grid, edges included
+const sampleQuad = (kind, q, nu, nv) => {
+  for (let i = 0; i <= nu; i++) for (let j = 0; j <= nv; j++) {
+    const u = i / nu, v = j / nv;
+    const x0 = q[0][0] + (q[1][0] - q[0][0]) * u, z0 = q[0][1] + (q[1][1] - q[0][1]) * u;
+    const x1 = q[3][0] + (q[2][0] - q[3][0]) * u, z1 = q[3][1] + (q[2][1] - q[3][1]) * u;
+    onRoad(kind, x0 + (x1 - x0) * v, z0 + (z1 - z0) * v);
+  }
+};
+const { corners } = cornerKerbs(rnet);
+for (const c of corners) for (let k = 0; k < c.kerb.length - 1; k++) {
+  const P = (p) => [p.x, p.z];
+  sampleQuad('corner slab', [P(c.kerb[k]), P(c.kerb[k + 1]), P(c.outer[k + 1]), P(c.outer[k])], 6, 6);
+  const rq = [P(c.outer[k]), P(c.outer[k + 1]), P(c.ramp[k + 1]), P(c.ramp[k])];
+  if (!quadOnRoad(rnet, ...rq.map(([x, z]) => [x, 0, z]))) sampleQuad('corner ramp', rq, 4, 2); // as buildStreets keeps them
+}
+// cornerKerbs clips a corner that runs onto another street's lanes and keeps the rest, so the count is pieces:
+// 1124 with the kerb fitted to the carriageway edge — a regression to all-or-nothing skipping drops it under 900
+// 1,134 before a street's own forks and divided halves stopped getting a corner (corners.js: a street meeting
+// itself is not a street corner); 952 now.
+if (corners.length < 900) fail(`only ${corners.length} kerbed corner pieces (expected ~950): corner geometry regressed`);
+// ...and the sidewalk along every street, exactly as buildStreets builds it (sidewalkPieces): slab top (kerb line
+// densest: 16 points per piece), the ramp behind it, and the kerb faces closing each run's ends
+const { sides: swSides, stats: swStats } = sidewalkPieces(rnet);
+let slabKept = 0;
+for (const S of swSides) {
+  const inner = S.e.half, outer = inner + WALK_W;
+  for (const run of S.runs) {
+    for (const p of run) {
+      slabKept++;
+      sampleQuad('sidewalk slab', [offPt(p.a, inner), offPt(p.b, inner), offPt(p.b, outer), offPt(p.a, outer)], 8, 4);
+      sampleQuad('kerb line', [offPt(p.a, inner), offPt(p.b, inner), offPt(p.b, inner), offPt(p.a, inner)], 16, 1);
+      for (const [t0, t1] of p.ramp) {
+        const A = lerpSt(p.a, p.b, t0), B = lerpSt(p.a, p.b, t1);
+        sampleQuad('sidewalk ramp', [offPt(A, outer), offPt(B, outer), offPt(B, outer + 1.2), offPt(A, outer + 1.2)], 4, 2);
+      }
+    }
+    for (const st of [run[0].a, run[run.length - 1].b]) sampleQuad('slab end face', [offPt(st, inner), offPt(st, outer), offPt(st, outer), offPt(st, inner)], 1, 8);
+  }
+}
+for (const [kind, h] of Object.entries(roadHits)) if (h.bad) fail(`${h.bad} of ${h.n} ${kind} sample points on a carriageway (worst ${h.worst.toFixed(3)} m at ${h.at})`);
+// the sidewalk is trimmed off other streets' lanes, not thrown away: was 339 200 m2 of slab with the old 0.3 m allowance
+// (346 774 m2 before G4 took the facing slabs off the wide Embarcadero / King St medians: 340 665 m2 after)
+if (swStats.slabM2 < 340000) fail(`only ${Math.round(swStats.slabM2)} m2 of sidewalk slab kept (expected ~340 700): trimming or the degree-2 joints regressed`);
+// ...and where a street just continues as another edge (a degree-2 node), its sidewalk runs on to the node and meets the
+// next one (corners.js joinAt): was a 2 m notch of bare ground across the pavement at every one of 686 joints
+const { joinAt } = await import(path.join(ROOT, 'src/world/corners.js'));
+const { isInner: isInnerJ } = await import(path.join(ROOT, 'src/world/band.js'));
+let joinN = 0, joinOpen = 0, joinAt0 = null, joinMedian = 0;
+for (const S of swSides) for (const atFrom of [true, false]) {
+  const j = joinAt(rnet, S.e, atFrom);
+  if (!j || Math.abs(j.o.half - S.e.half) > 0.05) continue; // equal widths: the two slabs must meet edge to edge
+  // a dual carriageway's median side ends with no sidewalk by design (band.js dualInner): nothing to join there
+  // (inner along the whole last 4 m of the end, sampled every metre: one inner sample at 2 m is not enough, a joint
+  // whose final stretch only partly faces a median must still close)
+  const endInner = [0.25, 1, 2, 3, 4].every((d) => d < S.e.len && isInnerJ(rnet, S.e, S.side, atFrom ? d : S.e.len - d));
+  if (endInner) { joinMedian++; continue; }
+  joinN++;
+  const reach = S.runs.some((run) => (atFrom ? run[0].a.atSpan === 'start' : run[run.length - 1].b.atSpan === 'end'));
+  if (!reach) { joinOpen++; joinAt0 ??= `${S.e.name || 'edge ' + S.e.id} ${atFrom ? 'from' : 'to'} end`; }
+}
+// (103 of 2,392 stop short, 98 of them because another street's lanes run past the joint: trimmed, as they must be)
+if (joinOpen > joinN * 0.05) fail(`${joinOpen} of ${joinN} sidewalk ends at degree-2 joints stop short of the joint (first: ${joinAt0})`);
+// ...and no hex under a car in a lane: a car footprint (2 x 4.6 m) at every lane pose, 2 m apart, where the lane
+// centre is >= 1 m inside a carriageway; none of its carriageway ground may be under a raised slab or corner piece
+const slabGrid = new Map(), gk = (x, z) => `${Math.floor(x / 8)}:${Math.floor(z / 8)}`;
+const addPoly = (q) => {
+  const xs = q.map((p) => p[0]), zs = q.map((p) => p[1]);
+  for (let x = Math.floor(Math.min(...xs) / 8); x <= Math.floor(Math.max(...xs) / 8); x++) for (let z = Math.floor(Math.min(...zs) / 8); z <= Math.floor(Math.max(...zs) / 8); z++) {
+    const k = `${x}:${z}`; if (!slabGrid.has(k)) slabGrid.set(k, []); slabGrid.get(k).push(q);
+  }
+};
+for (const S of swSides) for (const run of S.runs) for (const p of run) addPoly([offPt(p.a, S.e.half), offPt(p.b, S.e.half), offPt(p.b, S.e.half + WALK_W), offPt(p.a, S.e.half + WALK_W)]);
+for (const c of corners) for (let k = 0; k < c.kerb.length - 1; k++) addPoly([c.kerb[k], c.kerb[k + 1], c.outer[k + 1], c.outer[k]].map((p) => [p.x, p.z]));
+const inQuad = (x, z, q) => { let pos = 0, neg = 0; for (let i = 0; i < 4; i++) { const a = q[i], b = q[(i + 1) % 4], c = (b[0] - a[0]) * (z - a[1]) - (b[1] - a[1]) * (x - a[0]); if (c > 1e-9) pos++; else if (c < -1e-9) neg++; } return !(pos && neg); };
+let carPoses = 0, carOnHex = 0, carAt = null;
+for (const ce of rnet.edges) for (const dir of [1, -1]) for (let k = 0; k < rnet.lanesFor(ce, dir); k++) for (let s = 2; s < ce.len - 2; s += 2) {
+  const p = rnet.lanePose(ce, dir, k, s, {});
+  if (rnet.rowClearance(p.x, p.z) > -1) continue;
+  carPoses++;
+  let hit = false;
+  for (let u = -1; u <= 1 && !hit; u += 0.5) for (let v = -2.3; v <= 2.3 && !hit; v += 0.575) {
+    const x = p.x - p.fz * u + p.fx * v, z = p.z + p.fx * u + p.fz * v;
+    if (rnet.rowClearance(x, z) < -ROW_TOL && (slabGrid.get(gk(x, z)) || []).some((q) => inQuad(x, z, q))) hit = true;
+  }
+  if (hit) { carOnHex++; carAt ??= `${ce.name || 'edge ' + ce.id} ${p.x.toFixed(1)},${p.z.toFixed(1)}`; }
+}
+if (carOnHex) fail(`${carOnHex} of ${carPoses} lane poses have raised sidewalk under the car's carriageway footprint (first: ${carAt})`);
+
+// 4a. lane paint (band.js laneLines, what streetmesh.js paints): every white divider halfway between the two lane
+// centres beside it, as RoadNet.lanePose drives them (was: its own 3.3 m lane width, up to 0.35 m off, 222 dividers
+// more than 20 cm under a car's body); the street mesh may not size lanes itself
+const { laneLines } = await import(path.join(ROOT, 'src/world/band.js'));
+let paintN = 0, paintBad = 0, paintAt = null;
+for (const ce of rnet.edges) {
+  const s = ce.len / 2, c = rnet.sample(ce, s, {}), cents = [];
+  for (const dir of ce.oneway ? [1] : [1, -1]) for (let k = 0; k < rnet.lanesFor(ce, dir); k++) {
+    const p = rnet.lanePose(ce, dir, k, dir > 0 ? s : ce.len - s, {});
+    cents.push((p.x - c.x) * -c.dz + (p.z - c.z) * c.dx);
+  }
+  cents.sort((a, b) => a - b);
+  const mids = [];
+  for (let i = 0; i < cents.length - 1; i++) if (ce.oneway || Math.sign(cents[i]) === Math.sign(cents[i + 1])) mids.push((cents[i] + cents[i + 1]) / 2);
+  for (const L of laneLines(rnet, ce)) {
+    if (L.kind !== 'lane') continue;
+    paintN++;
+    if (!mids.some((m) => Math.abs(m - L.off) < 0.02)) { paintBad++; paintAt ??= `${ce.name || 'edge ' + ce.id} off ${L.off.toFixed(2)} lanes ${cents.map((v) => v.toFixed(2))}`; }
+  }
+}
+if (paintBad) fail(`${paintBad} of ${paintN} lane dividers not halfway between the lane centres traffic drives (first: ${paintAt})`);
+if (/lw = Math\.min\(3\.3/.test(src[path.join(ROOT, 'src/world/streetmesh.js')])) fail('streetmesh.js sizes lanes itself: paint lanes from band.js laneLines');
+
+// 4a2. one band: the modules that line a street take their offsets from band.js (ZONE / acrossStreet), not from their
+// own `half + N` (the paint had its own lane width, the shelter its own 1.4, benches their own 2.2, the walk lines
+// and spawn their own 1.7/1.9). Any numeric offset added to a street half-width in these files is a new private band.
+const BAND_FILES = ['src/world/props.js', 'src/world/micromobility.js', 'src/world/footgraph.js', 'src/world/signs.js', 'src/world/parks.js', 'src/systems/missions.js', 'src/systems/poach.js'];
+for (const f of BAND_FILES) {
+  const t = src[path.join(ROOT, f)] ?? '';
+  for (const m of t.matchAll(/\.half\s*(\+\s*[\d.]+|\*\s*\d+)/g)) {
+    const line = t.slice(0, m.index).split('\n').length;
+    fail(`${f}:${line} uses a private street-band offset (.half ${m[1].trim()}): take it from src/world/band.js`);
+  }
+}
+
+// 4a. dual carriageways (band.js dualInner): two one-way halves of one street running abreast with less than two
+// sidewalk bands between their carriageway edges are one corridor. Sidewalks and the white edge line outside only
+// (was: 153 slab pieces / 1,643 m2 / 455 m of kerb line in the facing medians, and an edge line painted along both
+// kerbs of the median, 1,948 m), the median filled with asphalt (was 2,109 m2 of bare hex ground in the medians).
+const { dualInner, isInner, medianStrips } = await import(path.join(ROOT, 'src/world/band.js'));
+let junctionInfo = 'junction turns unchecked';
+const inner = dualInner(rnet);
+let dualEdges = 0, dualM = 0;
+for (const m of inner.values()) for (const side of [1, -1]) for (const [a, b] of m[side]) dualM += b - a;
+dualEdges = inner.size;
+if (dualEdges < 40) fail(`only ${dualEdges} dual-carriageway edges found (expected ~44): detection regressed`);
+if (dualM < 2000) fail(`only ${Math.round(dualM)} m of dual-carriageway facing kerb (expected ~2,300): detection regressed`);
+let medPieces = 0;
+for (const S of swSides) for (const run of S.runs) for (const p of run) {
+  const sm = rnet.project(S.e, (p.a.x + p.b.x) / 2, (p.a.z + p.b.z) / 2).s;
+  if (isInner(rnet, S.e, S.side, sm, inner)) medPieces++;
+}
+if (medPieces) fail(`${medPieces} sidewalk pieces stand in a dual carriageway's median (sidewalks outside only)`);
+const medQ = medianStrips(rnet);
+let medArea = 0, medOnRoad = 0, medAt = null;
+for (const q of medQ) {
+  const cx = (q[0][0] + q[1][0] + q[2][0] + q[3][0]) / 4, cz = (q[0][1] + q[1][1] + q[2][1] + q[3][1]) / 4;
+  const a = Math.abs((q[1][0] - q[0][0]) * (q[2][1] - q[0][1]) - (q[2][0] - q[0][0]) * (q[1][1] - q[0][1])) / 2 + Math.abs((q[2][0] - q[0][0]) * (q[3][1] - q[0][1]) - (q[3][0] - q[0][0]) * (q[2][1] - q[0][1])) / 2;
+  medArea += a;
+  if (rnet.rowClearance(cx, cz) < -ROW_TOL) { medOnRoad++; medAt ??= `${cx.toFixed(1)},${cz.toFixed(1)}`; }
+}
+if (medArea < 2000) fail(`only ${Math.round(medArea)} m2 of dual-carriageway median asphalt (expected ~5,700)`);
+if (medOnRoad) fail(`${medOnRoad} median asphalt pieces lie on a carriageway (first ${medAt})`);
+
+// 4a3. junction throats (the car path through every junction): a lane-to-lane turn the street graph offers (nextEdge
+// uses RoadNet.exits) must be drivable without a wheel riding the raised sidewalk. Was: 63 of 3,168 exit pairs had a
+// lane join across a corner kerb (forks of one street, one-lane ramps, divided-street noses); those turns are no
+// longer offered. Here every offered turn's curve (all of them, straight joins too) is re-sampled against the built
+// slab / corner polygons, independent of RoadNet.turnClear's own clearance rule (RoadNet.onAsphalt).
+{
+  const { exits } = rnet;
+  let offeredN = 0, offeredBad = 0, droppedN = 0, badAt2 = null, arcN = 0, arcFull = 0;
+  for (const [nid, R] of rnet.nodeR) {
+    if (!R) continue;
+    const list = rnet.adj.get(nid) || [];
+    for (const ea of list) for (const eb of list) {
+      if (ea === eb) continue;
+      // only a movement the graph can make: arrive on ea, leave on eb
+      const can = (e, arriving) => (arriving ? (e.oneway ? e.to === nid : true) : (e.oneway ? e.from === nid : true));
+      if (!can(ea, true) || !can(eb, false)) continue;
+      const offered = rnet.exits(nid, ea).includes(eb);
+      if (!offered) { droppedN++; continue; }
+      let bad = false;
+      for (const dirA of ea.oneway ? [ea.to === nid ? 1 : -1] : [1, -1]) {
+        if ((dirA > 0 ? ea.to : ea.from) !== nid) continue;
+        for (const dirB of eb.oneway ? [eb.from === nid ? 1 : -1] : [1, -1]) {
+          if ((dirB > 0 ? eb.from : eb.to) !== nid) continue;
+          // the curve traffic drives (RoadNet.turnCurve, shared with LaneAI.buildPath and turnClear), densified to
+          // <= 0.4 m and sampled at the wheel track
+          for (let ka = 0; ka < rnet.lanesFor(ea, dirA) && !bad; ka++) {
+            for (let kb = 0; kb < rnet.lanesFor(eb, dirB) && !bad; kb++) {
+              const cv = rnet.turnCurve(ea, dirA, ka, eb, dirB, kb);
+              if (cv.r) { arcN++; if (cv.r >= TURN_R - 1e-6) arcFull++; }
+              for (let q = 0; q < cv.pts.length - 1 && !bad; q++) {
+                const a = cv.pts[q], b = cv.pts[q + 1], m = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 0.4));
+                for (let j = 0; j < m && !bad; j++) {
+                  const x = a.x + ((b.x - a.x) * j) / m, z = a.z + ((b.z - a.z) * j) / m, tx = a.tx + ((b.tx - a.tx) * j) / m, tz = a.tz + ((b.tz - a.tz) * j) / m;
+                  for (const off of [-0.95, 0, 0.95]) {
+                    const X = x - tz * off, Z = z + tx * off;
+                    if ((slabGrid.get(gk(X, Z)) || []).some((qq) => inQuad(X, Z, qq))) { bad = true; break; }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      offeredN++;
+      if (bad) { offeredBad++; badAt2 ??= `${ea.name || 'edge ' + ea.id} -> ${eb.name || 'edge ' + eb.id} at ${rnet.nodePos(nid).x.toFixed(0)},${rnet.nodePos(nid).z.toFixed(0)}`; }
+    }
+  }
+  if (offeredBad) fail(`${offeredBad} of ${offeredN} junction turns the street graph offers ride the raised sidewalk (first: ${badAt2})`);
+  // The join used to be a chord for 988 of 1,009 turning lane pairs (a sign error in its corner test), which this
+  // check and turnClear skipped; 46 turns were withheld for the odd geometry the broken test let through. With real
+  // arcs only ~2 turns leave the asphalt. Many more withheld = the curve or onAsphalt regressed; few arcs at TURN_R =
+  // right turns back to curves tighter than a car's lock.
+  if (droppedN > 20) fail(`${droppedN} junction turns withheld as undrivable (expected ~2: the junction curve regressed)`);
+  if (arcFull < arcN * 0.6) fail(`only ${arcFull} of ${arcN} junction arcs reach ${TURN_R} m (expected ~70 %): the junction curve regressed`);
+  junctionInfo = `${offeredN} drivable junction turns of ${offeredN + droppedN} (${droppedN} withheld; ${arcFull} of ${arcN} lane-pair arcs at >= ${TURN_R} m)`;
+}
+
+// 4b. pedestrian walk lines (the game's own FootGraph): sidewalk stretches stay off carriageways, so nobody walks
+// diagonally through a junction or is parked standing in one; road stretches must be crossings. Was 8.3 % of
+// non-crossing walk length on a carriageway; allows 1 % (shared end points at the kerb edges).
+const { FootGraph } = await import(path.join(ROOT, 'src/world/footgraph.js'));
+const fg = new FootGraph(paths, rnet);
+let walkN = 0, walkIn = 0;
+for (const e of fg.edges) {
+  if (e.crossing) continue;
+  for (let s = 0; s <= e.len; s += 2) { const p = fg.sample(e, s, {}); walkN++; if (rnet.rowClearance(p.x, p.z) < -0.3) walkIn++; }
+}
+if (walkIn / walkN > 0.01) fail(`${(100 * walkIn / walkN).toFixed(1)} % of sidewalk walk lines on a carriageway (max 1 %)`);
+
+// 4c. pedestrian NavMesh (public/assets/nav/ped-navmesh.json, made by tools/navmesh.mjs from the map data): every
+// 23rd region's cells, re-judged against today's map data with the rules recorded in the file: off carriageways by
+// the recorded margin (or inside a crossing corridor), clear of building footprints and off dual-carriageway medians
+// (band.js inMedian, outside crossings). Catches a stale mesh (map data or rules changed without regenerating it) and
+// any carriageway, building or median leak.
+const NAV = path.join(ROOT, 'public/assets/nav/ped-navmesh.json');
+let navInfo = 'NO ped navmesh';
+if (!fs.existsSync(NAV)) fail('public/assets/nav/ped-navmesh.json missing: run node tools/navmesh.mjs');
+else {
+  const nm = JSON.parse(fs.readFileSync(NAV)), R = nm.rules;
+  const crossPolys = [];
+  for (const e of paths.edges) if (e.footway === 'crossing' && e.polyline && e.polyline.length >= 2 && !e.indoor && !e.tunnel && !e.layer && !e.bridge) crossPolys.push(e.polyline.map((p) => ({ x: p[0], z: p[2] })));
+  for (const e of fg.edges) if (e.crossing && e.len <= 35) crossPolys.push(e.pts);
+  const nearCross = (x, z, r) => crossPolys.some((pts) => { for (let k = 0; k < pts.length - 1; k++) { const a = pts[k], b = pts[k + 1], dx = b.x - a.x, dz = b.z - a.z, l2 = dx * dx + dz * dz || 1; const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / l2)); if (Math.hypot(a.x + dx * t - x, a.z + dz * t - z) <= r) return true; } return false; });
+  let navN = 0, navRoad = 0, navBld = 0, navMed = 0;
+  const { inMedian } = await import(path.join(ROOT, 'src/world/band.js'));
+  for (let r = 0; r < nm.rects.length; r += 4 * 23) {
+    const [i, j, w, h] = nm.rects.slice(r, r + 4);
+    for (let b = j; b < j + h; b += 3) for (let a = i; a < i + w; a += 3) {
+      const x = nm.x0 + (a + 0.5) * nm.cell, z = nm.z0 + (b + 0.5) * nm.cell;
+      navN++;
+      if (rnet.rowClearance(x, z) < R.roadClear - 0.01 && !nearCross(x, z, R.crossHalf + 0.01)) navRoad++;
+      if (rnet.insideBuilding(x, z, R.buildingPad - 0.01)) navBld++;
+      if (R.medianClear && inMedian(rnet, x, z) && !nearCross(x, z, R.crossHalf + 0.01)) navMed++;
+    }
+  }
+  if (!R.medianClear) fail('ped navmesh predates the median rule (rules.medianClear): run node tools/navmesh.mjs');
+  if (navMed) fail(`ped navmesh: ${navMed} of ${navN} sampled cells on a dual carriageway's median outside any crossing (stale: run node tools/navmesh.mjs)`);
+  if (navRoad) fail(`ped navmesh: ${navRoad} of ${navN} sampled cells on a carriageway outside any crossing (stale: run node tools/navmesh.mjs)`);
+  if (navBld) fail(`ped navmesh: ${navBld} of ${navN} sampled cells inside a building footprint (stale: run node tools/navmesh.mjs)`);
+  if (nm.stats.footGraphCoverage < 0.9) fail(`ped navmesh covers only ${(100 * nm.stats.footGraphCoverage).toFixed(1)} % of the walk graph (expected >= 90 %)`);
+  navInfo = `ped navmesh ${nm.stats.rects} regions ${navN} cells re-checked`;
+}
+
+// 5. no real people/companies/products/apps in visible text (string literals, not asset paths)
+const BANNED = ['nvidia', 'openai', 'google', 'apple', 'tesla', 'waymo', 'uber', 'lyft', 'twitter', 'facebook', 'instagram', 'tiktok', 'microsoft', 'amazon', 'salesforce', 'anthropic', 'chatgpt', 'gpt-4', 'claude', 'gemini', 'llama', 'elon', 'musk', 'altman', 'zuckerberg', 'bezos', 'jensen', 'h100', 'a100', 'b200', 'geforce', 'rtx', 'hopper', 'blackwell', 'cuda', 'golden gate', 'transamerica', 'sutro', 'moscone', 'bay bridge', 'ferry building', 'coit', 'linkedin', 'reddit', 'youtube', 'discord', 'slack', 'cruise', 'zoox', 'y combinator', 'sequoia', 'a16z', 'andreessen', 'wells fargo', 'starbucks', 'jeeves', 'perplexity'];
+for (const [f, s] of Object.entries(src)) {
+  if (f.endsWith('.css')) continue;
+  for (const m of s.matchAll(/(['"`])((?:\\.|(?!\1).)*?)\1/g)) {
+    const lit = m[2];
+    if (/^[\w\-./]+\.(glb|jpg|png|ogg|wav|mp3|ttf|json)$/.test(lit) || lit.startsWith('/assets') || lit.includes('/objects/')) continue;
+    const low = lit.toLowerCase();
+    for (const w of BANNED) if (new RegExp(`(^|[^a-z])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z]|$)`).test(low)) fail(`real-world name "${w}" in text: ${path.relative(ROOT, f)}: "${lit.slice(0, 60)}"`);
+  }
+}
+
+const ms = Date.now() - t0;
+if (fails.length) { for (const f of fails) console.error('CHECK FAIL ' + f); console.error(`${fails.length} failure(s) in ${ms} ms`); process.exit(1); }
+console.log(`check ok: ${nAssets} asset refs, streets ${sc.best}/${sc.total} connected, paths ${pc.best}/${pc.total}, spawn/VC/GPU clear of RoW, ${corners.length} kerbed corners + ${slabKept} sidewalk pieces (${Math.round(swStats.slabM2)} m2) off every carriageway (${Object.values(roadHits).reduce((a, h) => a + h.n, 0)} samples, tolerance ${ROW_TOL} m), no slab under ${carPoses} lane poses, ${paintN} lane dividers between the lanes, ${dualEdges} dual-carriageway edges (${Math.round(dualM)} m) outside-only with ${Math.round(medArea)} m2 of median asphalt, ${junctionInfo}, ${joinN - joinOpen}/${joinN} sidewalk joints closed (${joinMedian} median sides skipped), walk lines ${(100 * walkIn / walkN).toFixed(1)} % on road, ${rnet.footprints.length} buildings set back (${rnet.setback.trimmed} trimmed, ${rnet.setback.dropped} dropped; walls >= ${wallWorst.toFixed(2)} m off the carriageway), ${navInfo} — ${ms} ms`);

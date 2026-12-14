@@ -1,0 +1,73 @@
+# Publishes a telemetry-free playable build to GitHub Pages.
+#
+# The Hugging Face Space is the instrumented build: its server injects the session logger into the
+# page it serves (space/session.py). This workflow builds the same game as a plain static site, so
+# nothing on Pages records play data. The build is verified for that below.
+#
+# The 732 MB asset set stays on the pinned Hugging Face dataset; only the handful of files that CSS
+# and HTML reference by path (fonts, loading poster) are fetched onto the Pages origin (the `pages`
+# asset tier). Everything else streams from the dataset CDN through VITE_ASSET_BASE.
+#
+# One-time setup: repository Settings -> Pages -> Source = "GitHub Actions".
+name: Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      - name: Fetch the files the Pages origin serves itself
+        run: |
+          python3 -m pip install --quiet "huggingface_hub[cli]"
+          npm run assets:fetch -- --tier pages
+
+      - name: Build for the Pages subpath with assets on the dataset CDN
+        env:
+          VITE_BASE: /${{ github.event.repository.name }}/
+        run: |
+          ASSET_BASE=$(node -p "const c=require('./tools/catalog.json');'https://huggingface.co/datasets/'+c.dataset+'/resolve/'+c.revision+'/'")
+          echo "asset origin: $ASSET_BASE"
+          VITE_ASSET_BASE="$ASSET_BASE" npm run build
+
+      - name: Assert the build collects no play data
+        run: |
+          if grep -rn --include='*.js' --include='*.html' -E '/api/(events|frame|heartbeat)' dist; then
+            echo "::error::the Pages build contains telemetry endpoints"
+            exit 1
+          fi
+          echo "no telemetry endpoints in dist"
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

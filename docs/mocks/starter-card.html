@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>GTGPU — starter card (poster plate)</title>
+  <!-- Clean poster plate: no PRESS ANY KEY in the JPG. Skip prompt is DOM-only when wired into the game. -->
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      overflow: hidden;
+      background: #0a0810;
+    }
+    .plate {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      background: #0a0810 url('gtgpu-poster.jpg') center / cover no-repeat;
+    }
+  </style>
+</head>
+<body>
+  <div class="plate" role="img" aria-label="Grand Theft GPU — San Silicon"></div>
+</body>
+</html>

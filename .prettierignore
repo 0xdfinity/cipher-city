@@ -1,0 +1,16 @@
+# Legacy source is not reformatted during the refactor; it is formatted as files are migrated.
+src/
+public/
+dist/
+node_modules/
+tools/check
+tools/assets.mjs
+tools/band-audit.mjs
+tools/navmesh.mjs
+tools/catalog.json
+tools/shots/
+test/artifacts/
+docs/history/
+docs/mocks/
+ATTRIBUTION.md
+package-lock.json

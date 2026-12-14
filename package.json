@@ -1,0 +1,48 @@
+{
+  "name": "cipher-city",
+  "description": "A cel-shaded open-world heist game in the browser, built with Three.js and Rapier.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "check": "node tools/check",
+    "test": "node --test \"test/unit/*.test.js\"",
+    "test:watch": "node --test --watch \"test/unit/*.test.js\"",
+    "lint": "eslint src tools test",
+    "typecheck": "tsc",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "smoke": "node tools/smoke.mjs",
+    "verify": "npm test && npm run lint && npm run typecheck && npm run format:check && npm run catalog:lint && npm run attribution:check && npm run check && npm run build",
+    "attribution": "node tools/attribution.mjs",
+    "attribution:check": "node tools/attribution.mjs && git diff --exit-code -- ATTRIBUTION.md",
+    "catalog:lint": "node tools/catalog-lint.mjs",
+    "assets:fetch": "node tools/fetch-assets.mjs",
+    "assets:check": "node tools/fetch-assets.mjs --check"
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "0.21.0",
+    "@wagmi/connectors": "^5.11.2",
+    "@wagmi/core": "^2.21.2",
+    "@zama-fhe/sdk": "^3.9.2",
+    "three": "0.184.0",
+    "viem": "^2.58.10",
+    "yuka": "0.7.8"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
+    "playwright-core": "^1.65.2",
+    "pngjs": "^7.0.0",
+    "prettier": "^3.10.2",
+    "typescript": "^7.0.2",
+    "vite": "8.0.16"
+  }
+}

@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>GTGPU — poster zoom → world</title>
+  <!--
+    Beat demo (not the full game):
+    1) Full-bleed poster texture
+    2) Zoom toward the cable-car / street (hero corridor feel)
+    3) Crossfade into a stand-in "world" plate (= live Three.js canvas in-game)
+    4) Then the cinematic hero flythrough would run
+
+    Why JPG/WebP texture, not SVG: the poster is painted illustration. Auto-traced SVG
+    would be muddy and huge. Three.js wants TextureLoader → MeshBasicMaterial / fullscreen
+    quad OR (simpler) a DOM overlay that zooms then fades — same asset either way.
+  -->
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #0a0810; font-family: system-ui, sans-serif; }
+
+    .stage {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    /* Stand-in for the live WebGL canvas / cold-spawn world. */
+    .world {
+      position: absolute;
+      inset: 0;
+      background:
+        radial-gradient(ellipse 70% 50% at 60% 40%, rgba(182, 240, 60, 0.12), transparent 55%),
+        linear-gradient(180deg, #8FA8CC 0%, #D9A0B5 50%, #F7B98A 100%);
+      display: grid;
+      place-items: center;
+      color: #2A2638;
+      text-align: center;
+      padding: 24px;
+    }
+    .world h1 {
+      margin: 0 0 8px;
+      font-size: clamp(28px, 4vw, 48px);
+      letter-spacing: 0.08em;
+    }
+    .world p { margin: 0; max-width: 420px; line-height: 1.4; opacity: 0.85; }
+
+    /* Poster plate — same file the game will TextureLoader / CSS-url. */
+    .poster {
+      position: absolute;
+      inset: -8%;
+      /* Vite game: /assets/gt-gpu/ui/…  ·  python -m http.server here: ../public/… or local mock copy */
+      background: #0a0810 url('../public/assets/gt-gpu/ui/gtgpu-poster.jpg') center / cover no-repeat;
+      transform-origin: 72% 68%; /* cable car / street — the “enter the city” focal point */
+      will-change: transform, opacity;
+      z-index: 2;
+    }
+    .poster.zoom {
+      transition: transform 2.8s cubic-bezier(0.22, 0.61, 0.2, 1), opacity 1.1s ease 1.5s;
+      transform: scale(3.2);
+      opacity: 0;
+    }
+
+    .ui {
+      position: absolute;
+      left: 16px;
+      top: 16px;
+      z-index: 5;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      max-width: 520px;
+    }
+    .ui button {
+      border: 1px solid #2A2638;
+      background: #B6F03C;
+      color: #2A2638;
+      font: 700 14px/1 system-ui, sans-serif;
+      letter-spacing: 0.04em;
+      padding: 10px 14px;
+      border-radius: 3px;
+      cursor: pointer;
+    }
+    .ui button.secondary { background: #FFF4E0; }
+    .ui .hint {
+      flex: 1 1 100%;
+      margin: 0;
+      padding: 8px 10px;
+      background: rgba(255, 244, 224, 0.88);
+      color: #2A2638;
+      font: 600 12px/1.35 system-ui, sans-serif;
+      border-radius: 3px;
+    }
+  </style>
+</head>
+<body>
+  <div class="stage">
+    <div class="world" aria-hidden="false">
+      <div>
+        <h1>WORLD / HERO STARTS</h1>
+        <p>In-game this is the live canvas at spawn (or mid-flythrough). Poster has faded off. Next beat: cinematic pan → GPU → founder.</p>
+      </div>
+    </div>
+    <div class="poster" id="poster" role="img" aria-label="Grand Theft GPU poster"></div>
+  </div>
+
+  <div class="ui">
+    <button type="button" id="play">Play zoom → fade</button>
+    <button type="button" class="secondary" id="reset">Reset</button>
+    <p class="hint">
+      Asset: <code>public/assets/gt-gpu/ui/gtgpu-poster.jpg</code> (in-game URL <code>/assets/gt-gpu/ui/gtgpu-poster.jpg</code>).
+      Don’t convert the whole poster to SVG. Optional: SVG only for a tiny GPU wordmark mark.
+    </p>
+  </div>
+
+  <script>
+    const poster = document.getElementById('poster');
+    const play = document.getElementById('play');
+    const reset = document.getElementById('reset');
+
+    function run() {
+      poster.classList.remove('zoom');
+      // Force reflow so the transition retriggers.
+      void poster.offsetWidth;
+      poster.classList.add('zoom');
+    }
+    function hardReset() {
+      poster.classList.remove('zoom');
+      poster.style.transition = 'none';
+      poster.style.transform = '';
+      poster.style.opacity = '';
+      void poster.offsetWidth;
+      poster.style.transition = '';
+    }
+
+    play.addEventListener('click', run);
+    reset.addEventListener('click', hardReset);
+    // Auto-play once so opening the mock shows the beat.
+    setTimeout(run, 600);
+  </script>
+</body>
+</html>

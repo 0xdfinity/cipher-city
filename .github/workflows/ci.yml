@@ -1,0 +1,112 @@
+# Continuous integration for Grand Theft GPU.
+#
+# Three gates, cheapest first:
+#   static      unit tests + production build (no game assets needed)
+#   invariants  tools/check: road/sidewalk/navmesh/asset/licence invariants
+#   smoke       headless Chrome boots the built game and the in-browser self-test passes
+#
+# Game assets (732 MB) are never committed. They are restored from the pinned Hugging Face
+# revision via actions/cache; only a cache miss pays the download.
+name: CI
+
+on:
+  push:
+    branches: [main, 'refactor/**']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static:
+    name: Unit tests + build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run format:check
+      - run: npm run catalog:lint
+      - run: npm run attribution:check
+      - run: npm run build
+
+  invariants:
+    name: Game invariants
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      - name: Restore game assets
+        id: assets
+        uses: actions/cache@v4
+        with:
+          path: public/assets/gt-gpu
+          key: gtgpu-assets-${{ hashFiles('tools/catalog.json') }}
+
+      - name: Fetch game assets (cache miss only)
+        if: steps.assets.outputs.cache-hit != 'true'
+        run: |
+          python3 -m pip install --quiet --upgrade "huggingface_hub[cli]"
+          DATASET=$(python3 -c "import json;print(json.load(open('tools/catalog.json'))['dataset'])")
+          REVISION=$(python3 -c "import json;print(json.load(open('tools/catalog.json'))['revision'])")
+          hf download "$DATASET" --repo-type dataset --revision "$REVISION" --local-dir public/assets/gt-gpu
+
+      - run: npm run check
+
+  smoke:
+    name: Browser boot smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    needs: [static, invariants]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      - name: Restore game assets
+        id: assets
+        uses: actions/cache@v4
+        with:
+          path: public/assets/gt-gpu
+          key: gtgpu-assets-${{ hashFiles('tools/catalog.json') }}
+
+      - name: Fetch game assets (cache miss only)
+        if: steps.assets.outputs.cache-hit != 'true'
+        run: |
+          python3 -m pip install --quiet --upgrade "huggingface_hub[cli]"
+          DATASET=$(python3 -c "import json;print(json.load(open('tools/catalog.json'))['dataset'])")
+          REVISION=$(python3 -c "import json;print(json.load(open('tools/catalog.json'))['revision'])")
+          hf download "$DATASET" --repo-type dataset --revision "$REVISION" --local-dir public/assets/gt-gpu
+
+      # playwright-core drives the runner's preinstalled Google Chrome, so no browser download.
+      - name: Check Chrome
+        run: google-chrome --version
+
+      - run: npm run smoke
+
+      - name: Upload smoke screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-screenshot
+          path: test/artifacts/
+          if-no-files-found: ignore
+          retention-days: 7

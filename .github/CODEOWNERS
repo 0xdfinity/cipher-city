@@ -1,0 +1,11 @@
+# CODEOWNERS
+#
+# Replace the handle below with the maintainer's GitHub username once the repository is
+# created, then remove the leading `#` from the rule. Until then this file is intentionally
+# inert so GitHub does not reject an unknown owner.
+#
+# *       @your-github-handle
+#
+# Area-specific owners can be added later, for example:
+# /src/world/        @map-maintainer
+# /tools/            @tooling-maintainer

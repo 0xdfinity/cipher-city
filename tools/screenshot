@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Build the game and save a gameplay screenshot (JSON result on stdout).
+# Usage: tools/screenshot [--test] [--hold KEYS:MS] [--wait MS] [--shot NAME]
+#        [--burst NAME:COUNTxMS[:KEYS]] [--burst-crop X,Y,W,H] [--click X,Y]
+#        [--look DX,DY] ... [--out PATH] [--no-build] [--help]
+PYTHONPATH=/Users/harpreet/san-silicon-runs/v27-auto-100/toolkit exec /Users/harpreet/workspace/san-silicon/harness/.venv/bin/python -m harness.shot_tool "$(cd "$(dirname "$0")/.." && pwd)" "$@"

@@ -1,0 +1,45 @@
+# Build and publish a release when a version tag is pushed.
+#
+# The release zip contains the code bundle only (a few MB). The 732 MB asset set is not
+# attached: it is fetched from the pinned Hugging Face revision by `npm run assets:fetch`.
+# See docs/DEPLOY.md.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+
+      - name: Package the code bundle
+        run: |
+          cd dist
+          zip -qr "../gt-gpu-${GITHUB_REF_NAME}.zip" .
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "gt-gpu-${GITHUB_REF_NAME}.zip" \
+            --title "$GITHUB_REF_NAME" \
+            --notes "Static build of Grand Theft GPU.
+
+          This archive needs the game assets. After extracting it, run:
+            npm run assets:fetch
+          or serve the pinned asset set from a CDN and set VITE_ASSET_BASE before building.
+          See docs/DEPLOY.md in the repository."

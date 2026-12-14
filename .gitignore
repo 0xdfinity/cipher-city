@@ -1,0 +1,25 @@
+node_modules/
+dist/
+tools/shots/
+public/assets/gt-gpu/
+.scratch/
+
+# OS + editor noise
+.DS_Store
+
+# Local agent scratch (worktrees can be many GB)
+.claude/worktrees/
+.claude/settings.local.json
+
+# Test output
+test/artifacts/
+playwright-report/
+test-results/
+
+.opencode/runs/
+
+# Local secrets (deployer key, RPC)
+.env
+.env.local
+.vercel
+.env*

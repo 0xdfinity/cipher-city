@@ -1,0 +1,189 @@
+@font-face { font-family: 'Bebas Neue'; src: url('/assets/gt-gpu/google-fonts/bebasneue/BebasNeue-Regular.ttf'); }
+@font-face { font-family: 'Rajdhani'; src: url('/assets/gt-gpu/google-fonts/rajdhani/Rajdhani-SemiBold.ttf'); font-weight: 600; }
+@font-face { font-family: 'Rajdhani'; src: url('/assets/gt-gpu/google-fonts/rajdhani/Rajdhani-Bold.ttf'); font-weight: 700; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #1D1B3A; }
+canvas { display: block; }
+#loading { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #171A25; color: #FFF4E0; z-index: 50; transition: opacity .6s; }
+#loading .loading-art { width: 100%; height: 100%; object-fit: contain; }
+#loading .ls { position: absolute; bottom: max(18px, env(safe-area-inset-bottom)); padding: 5px 12px; border-radius: 3px; background: rgba(23,26,37,.72); font-family: 'Rajdhani', sans-serif; font-weight: 600; font-size: 20px; }
+#hud { position: fixed; inset: 0; pointer-events: none; font-family: 'Rajdhani', sans-serif; font-weight: 600; color: #FFF4E0; z-index: 10; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+#hud .num { font-variant-numeric: tabular-nums; font-feature-settings: "tnum"; }
+/* Anything in its off state is removed from paint, hit-testing and the accessibility tree. The older
+   code only set opacity, which left the GETTING CAUGHT label, the intro title and stale dialogue lines
+   exposed to screen readers (and still composited) while they were meant to be gone. */
+#hud .off { opacity: 0 !important; visibility: hidden; pointer-events: none; }
+/* One compact card behind the whole objective block: the stage/sub lines had no backdrop at all and
+   read at ~3:1 against a bright sky or a pale facade. rgba(22,20,36,.86) keeps the cream text above
+   10:1 over the brightest and darkest sky the day/night toggle produces. */
+#obj { position: absolute; left: max(22px, env(safe-area-inset-left)); top: max(18px, env(safe-area-inset-top)); max-width: 30vw; padding: 7px 12px 8px; border-left: 4px solid #B6F03C; border-radius: 4px; background: rgba(22,20,36,.86); box-shadow: 0 2px 12px rgba(0,0,0,.28); text-shadow: 0 1px 0 rgba(20,18,32,.9); }
+#obj .stage { font-family: 'Bebas Neue', Impact, sans-serif; font-size: 17px; letter-spacing: 2px; color: #B6F03C; }
+#obj .text { font-size: 20px; line-height: 1.15; margin-top: 3px; }
+#obj .text .distance { float: right; margin-left: 16px; color: #3EE6FF; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#obj .sub { font-size: 15px; opacity: .92; margin-top: 4px; }
+#stats { position: absolute; right: max(22px, env(safe-area-inset-right)); top: max(16px, env(safe-area-inset-top)); text-align: right; text-shadow: 0 2px 0 rgba(42,38,56,.75); }
+#stats .cash { font-family: 'Bebas Neue', Impact, sans-serif; font-size: 34px; letter-spacing: 1px; color: #B6F03C; width: 170px; display: inline-block; }
+#stats .gpus { font-size: 18px; }
+#stats .heat { margin-top: 2px; font-size: 22px; letter-spacing: 3px; }
+#stats .heat .on { color: #FF5A5F; text-shadow: 0 0 8px rgba(255,90,95,.8); }
+#stats .heat .off { color: rgba(255,244,224,.28); }
+#stats .heat.flash .on { animation: hflash .5s infinite alternate; }
+@keyframes hflash { to { color: #3EE6FF; text-shadow: 0 0 8px rgba(62,230,255,.9); } }
+#mini { position: absolute; left: max(22px, env(safe-area-inset-left)); bottom: max(22px, env(safe-area-inset-bottom)); width: 172px; height: 172px; border-radius: 50%; overflow: hidden; border: 3px solid rgba(255,244,224,.85); box-shadow: 0 3px 0 rgba(42,38,56,.5); background: #2A2638; }
+#mini canvas { width: 100%; height: 100%; }
+#nav { position: absolute; left: calc(max(22px, env(safe-area-inset-left)) + 184px); bottom: max(26px, env(safe-area-inset-bottom)); text-shadow: 0 2px 0 rgba(42,38,56,.7); white-space: nowrap; }
+#nav .street { display: flex; align-items: baseline; gap: 8px; font-size: 20px; }
+#nav .hd { font-family: 'Bebas Neue', Impact, sans-serif; font-size: 18px; letter-spacing: 1px; color: #2A2638; background: rgba(255,244,224,.9); border-radius: 3px; padding: 1px 6px 0; text-shadow: none; min-width: 16px; text-align: center; }
+#nav .nm:empty { display: none; }
+#nav .trip { font-size: 14px; opacity: .72; margin-top: 3px; letter-spacing: .3px; }
+/* Stunt readouts (drift, hangtime): one ink pill each, stacked in fixed slots above the radio card so a drifting
+   jump shows both and neither moves when the other comes and goes. The ink backdrop is what makes them read over
+   a white sky and a dark street alike (bare gold text was ~2:1 on a bright sky). Live numbers are cream; a finished
+   result turns to the stunt's accent and holds for a moment. Gold = drift, cyan = air. */
+#stunts { position: absolute; right: max(26px, env(safe-area-inset-right)); bottom: calc(168px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.stunt { --acc: #F2C14E; display: flex; align-items: baseline; gap: 6px; padding: 2px 12px 0 14px; border-right: 4px solid var(--acc); border-radius: 4px; background: rgba(22,20,36,.82); box-shadow: 0 2px 12px rgba(0,0,0,.28); font-family: 'Bebas Neue', Impact, sans-serif; letter-spacing: 2px; line-height: 1; transform-origin: 100% 50%; transition: opacity .2s, visibility 0s; }
+#hud .stunt.off { transition: opacity .45s, visibility 0s linear .45s; }
+.stunt.hang { --acc: #3EE6FF; }
+.stunt .lbl { font-size: 20px; letter-spacing: 3px; color: var(--acc); }
+.stunt b { display: inline-block; min-width: 1.6em; font-weight: 400; font-size: 46px; color: #FFF4E0; text-align: right; text-shadow: 0 2px 0 rgba(20,18,32,.9); transform-origin: 100% 70%; }
+.stunt small { font-size: 18px; color: rgba(255,244,224,.72); }
+.stunt i { display: none; align-self: center; margin-left: 4px; padding: 2px 6px 0; border-radius: 3px; background: var(--acc); color: #2A2638; font-style: normal; font-size: 16px; letter-spacing: 2px; }
+.stunt.settle b { color: var(--acc); }
+.stunt.best i { display: inline-block; }
+.stunt.grow { animation: stuntIn .22s cubic-bezier(.2,.9,.3,1.2); }
+.stunt b.pop { animation: stuntPop .32s ease-out; }
+@keyframes stuntIn { from { transform: scale(.86); } }
+@keyframes stuntPop { 35% { transform: scale(1.14); } }
+/* reduced motion: steady readouts only, no grow-in or milestone pop */
+#hud.calm .stunt, #hud.calm .stunt b { animation: none !important; }
+#prompt { position: absolute; left: 50%; bottom: calc(13% + env(safe-area-inset-bottom)); transform: translateX(-50%); font-size: 21px; background: rgba(42,38,56,.72); padding: 6px 16px; border-radius: 3px; transition: opacity .25s; opacity: 0; white-space: nowrap; }
+#prompt b { color: #2A2638; background: #FFF4E0; border-radius: 3px; padding: 0 7px; margin-right: 6px; font-family: 'Bebas Neue', sans-serif; font-weight: 400; }
+#toast { position: absolute; left: 50%; top: calc(18% + env(safe-area-inset-top)); transform: translateX(-50%); font-family: 'Bebas Neue', Impact, sans-serif; font-size: 44px; letter-spacing: 2px; color: #FFF4E0; text-shadow: 0 3px 0 #2A2638, 0 0 18px rgba(155,107,255,.6); transition: opacity .4s, transform .4s; opacity: 0; white-space: nowrap; }
+#toast .small { display: block; font-family: 'Rajdhani', sans-serif; font-size: 19px; text-align: center; letter-spacing: 0; }
+#dlg { position: absolute; left: 50%; bottom: calc(7% + env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(640px, 70vw); background: rgba(29,27,58,.82); border-top: 3px solid #9B6BFF; padding: 10px 18px 12px; border-radius: 3px; opacity: 0; transition: opacity .2s; }
+#dlg .who { font-family: 'Bebas Neue', sans-serif; font-size: 22px; letter-spacing: 1px; color: #3EE6FF; }
+#dlg .line { font-size: 20px; line-height: 1.25; margin-top: 2px; }
+#dlg .opts { margin-top: 8px; font-size: 18px; color: #F2C14E; }
+#gauge { position: absolute; left: 50%; top: calc(26% + env(safe-area-inset-top)); transform: translateX(-50%); width: 240px; height: 12px; border: 2px solid #FFF4E0; border-radius: 6px; overflow: hidden; opacity: 0; transition: opacity .2s; }
+#gauge div { height: 100%; width: 0; background: #FF5A5F; }
+#gaugeLbl { position: absolute; left: 50%; top: calc(26% + env(safe-area-inset-top) - 26px); transform: translateX(-50%); font-family: 'Bebas Neue', sans-serif; font-size: 20px; letter-spacing: 2px; color: #FF5A5F; opacity: 0; }
+.arrow { position: absolute; width: 0; height: 0; border-left: 9px solid transparent; border-right: 9px solid transparent; border-bottom: 16px solid #B6F03C; filter: drop-shadow(0 2px 0 rgba(42,38,56,.8)); }
+#title { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; padding-bottom: calc(9vh + env(safe-area-inset-bottom)); pointer-events: none; transition: opacity .8s; }
+#title .t { font-family: 'Bebas Neue', Impact, sans-serif; font-size: 64px; letter-spacing: 3px; color: #FFF4E0; text-shadow: 0 4px 0 #2A2638; }
+#title .t span { color: #B6F03C; }
+#title .k { font-size: 18px; background: rgba(42,38,56,.6); padding: 5px 14px; border-radius: 3px; }
+#speedo { position: absolute; right: max(26px, env(safe-area-inset-right)); bottom: max(22px, env(safe-area-inset-bottom)); font-family: 'Bebas Neue', sans-serif; font-size: 40px; color: #FFF4E0; text-shadow: 0 3px 0 #2A2638; opacity: 0; transition: opacity .3s; text-align: right; width: 140px; }
+#speedo small { font-size: 18px; margin-left: 4px; }
+#radio { position: absolute; right: max(26px, env(safe-area-inset-right)); bottom: calc(82px + env(safe-area-inset-bottom)); width: min(310px, 60vw); padding: 8px 12px; border-right: 3px solid #3EE6FF; background: rgba(29,27,58,.82); font-size: 16px; opacity: 0; transition: opacity .4s; text-align: right; }
+#radio span { display: block; }
+#radio .station { color: #3EE6FF; font-family: 'Bebas Neue', sans-serif; font-size: 17px; letter-spacing: 2px; }
+#radio .track { color: #FFF4E0; font-size: 18px; line-height: 1.15; }
+#radio .artist { color: rgba(255,244,224,.7); font-size: 14px; }
+#flash { position: absolute; inset: 0; background: radial-gradient(ellipse at center, rgba(255,90,95,0) 55%, rgba(255,90,95,.45)); opacity: 0; transition: opacity .3s; }
+
+#stats .pstate { font-family: 'Bebas Neue', Impact, sans-serif; font-size: 18px; letter-spacing: 2px; min-height: 20px; }
+
+/* Esc pause: dims the frozen city and lists the controls; click or Esc resumes. */
+.pause { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; z-index: 40; background: rgba(18,16,32,.5); backdrop-filter: blur(3px); font-family: 'Rajdhani', sans-serif; font-weight: 600; color: #FFF4E0; }
+.pause.show { display: flex; }
+.pause-card { width: min(560px, 86vw); max-height: 90vh; overflow-y: auto; background: rgba(29,27,58,.94); border-top: 4px solid #B6F03C; border-radius: 4px; padding: 24px 34px 20px; box-shadow: 0 14px 44px rgba(0,0,0,.5); }
+.pause .tier { font-family: 'Bebas Neue', Impact, sans-serif; font-size: 44px; letter-spacing: 6px; line-height: 1; color: #B6F03C; }
+.pause .pause-stage { margin-top: 10px; font-size: 14px; letter-spacing: 2px; text-transform: uppercase; color: #3EE6FF; }
+.pause .pause-objective { margin: 2px 0 0; font-size: 20px; }
+.pause dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 20px; margin: 16px 0 0; font-size: 17px; }
+.pause dt { font-family: 'Bebas Neue', Impact, sans-serif; font-weight: 400; letter-spacing: 1px; color: #F2C14E; }
+.pause dd { margin: 0; opacity: .88; }
+.pause small { display: block; margin-top: 18px; padding-top: 12px; border-top: 1px solid rgba(255,244,224,.16); text-align: center; font-size: 14px; letter-spacing: 2px; color: rgba(255,244,224,.65); }
+.pause [hidden] { display: none !important; }
+.pause-actions { display: flex; gap: 10px; margin-top: 18px; }
+.pause button { min-height: 44px; border: 1px solid rgba(255,244,224,.35); border-radius: 3px; padding: 8px 16px; background: transparent; color: #FFF4E0; font: 18px 'Bebas Neue', sans-serif; letter-spacing: 1px; cursor: pointer; }
+.pause button:hover, .pause button:focus-visible { border-color: #B6F03C; color: #B6F03C; outline: none; }
+.pause .resume { background: #B6F03C; border-color: #B6F03C; color: #2A2638; }
+.pause .resume:hover, .pause .resume:focus-visible { color: #2A2638; filter: brightness(1.1); }
+.audio-settings { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px; margin-top: 18px; color: #3EE6FF; font-family: 'Bebas Neue', sans-serif; letter-spacing: 1px; }
+.audio-settings input[type="range"] { width: 100%; accent-color: #B6F03C; cursor: pointer; }
+.audio-settings .mute { display: flex; align-items: center; gap: 6px; min-height: 44px; cursor: pointer; }
+.audio-settings .mute input { width: 18px; height: 18px; accent-color: #B6F03C; }
+.credits { margin-top: 16px; }
+.credits p { margin: 0 0 12px; color: rgba(255,244,224,.72); font-size: 15px; }
+.credits ul { list-style: none; padding: 0; margin: 0; }
+.credits li { padding: 8px 0; border-bottom: 1px solid rgba(255,244,224,.12); }
+.credits a { color: #FFF4E0; text-decoration: none; }
+.credits a:hover, .credits a:focus-visible { color: #3EE6FF; text-decoration: underline; }
+.credits li span { display: block; color: rgba(255,244,224,.65); font-size: 14px; }
+.credits .license { display: inline-block; margin-top: 14px; color: #3EE6FF; }
+@media (max-width: 600px) {
+  .pause-card { padding: 20px; }
+  .pause dl { font-size: 15px; gap: 3px 12px; }
+  .pause-actions { flex-wrap: wrap; }
+  #obj { max-width: 58vw; }
+  #obj .text { font-size: 17px; }
+}
+
+/* ---- Small screens (<= 720px) and touch landscape: compact, stacked HUD -----------------------
+   The minimap moves to the top-left and the objective, stats and wayfinding stack under it as one
+   grid column (all other HUD nodes stay absolute and out of the grid flow). Transient cards move
+   above the touch controls - stick bottom-left, buttons bottom-right - so nothing hides under a
+   thumb. clamp() typography keeps a 320px phone and a 700px window both readable. */
+@media (max-width: 720px), (max-height: 480px) and (pointer: coarse) {
+  #hud { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; justify-items: start; gap: 6px;
+    padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) 0 max(8px, env(safe-area-inset-left)); }
+  #mini { position: static; order: 0; box-sizing: border-box; width: 110px; height: 110px; border-width: 2px;
+    background: rgba(42,38,56,.55); box-shadow: 0 0 0 5px rgba(22,20,36,.35), 0 3px 10px rgba(0,0,0,.3); }
+  #obj { position: static; order: 1; max-width: min(58vw, 320px); padding: 5px 9px 6px; border-left-width: 3px; }
+  #stats { position: static; order: 2; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; text-align: left; text-shadow: 0 1px 0 rgba(42,38,56,.75); }
+  #nav { position: static; order: 3; max-width: 92vw; }
+  #obj .stage { font-size: clamp(12px, 3.2vw, 15px); letter-spacing: 1.5px; }
+  #obj .text { font-size: clamp(13px, 3.8vw, 17px); margin-top: 2px; }
+  #obj .text .distance { margin-left: 10px; }
+  #obj .sub { font-size: clamp(11px, 3vw, 14px); margin-top: 2px; }
+  #stats .cash { width: auto; font-size: clamp(20px, 6vw, 28px); }
+  #stats .gpus { font-size: clamp(12px, 3.4vw, 15px); }
+  #stats .heat { margin-top: 0; font-size: clamp(14px, 4.2vw, 18px); letter-spacing: 2px; }
+  #stats .pstate { min-height: 0; font-size: clamp(12px, 3.2vw, 15px); }
+  #nav .street { max-width: 92vw; gap: 6px; font-size: clamp(12px, 3.4vw, 16px); }
+  #nav .hd { min-width: 14px; font-size: clamp(12px, 3.4vw, 15px); }
+  #nav .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #nav .trip { font-size: clamp(10px, 2.8vw, 12px); }
+  #speedo { top: max(8px, env(safe-area-inset-top)); right: max(8px, env(safe-area-inset-right)); bottom: auto; width: auto; font-size: clamp(24px, 7vw, 32px); }
+  #speedo small { font-size: 13px; }
+  #radio { top: calc(max(8px, env(safe-area-inset-top)) + 40px); right: max(8px, env(safe-area-inset-right)); bottom: auto; width: min(230px, 56vw); padding: 6px 9px; }
+  #radio .station { font-size: 14px; }
+  #radio .track { font-size: 15px; }
+  #radio .artist { font-size: 12px; }
+  #stunts { right: max(8px, env(safe-area-inset-right)); top: 46%; bottom: auto; transform: translateY(-50%); gap: 5px; }
+  .stunt { padding: 1px 8px 0 10px; border-right-width: 3px; }
+  .stunt .lbl { font-size: clamp(12px, 3.4vw, 16px); letter-spacing: 2px; }
+  .stunt b { font-size: clamp(26px, 8vw, 36px); }
+  .stunt small { font-size: 13px; }
+  .stunt i { font-size: 12px; }
+  #gauge { top: auto; bottom: calc(env(safe-area-inset-bottom) + 236px); width: min(200px, 56vw); height: 10px; }
+  #gaugeLbl { top: auto; bottom: calc(env(safe-area-inset-bottom) + 250px); font-size: clamp(12px, 3.4vw, 16px); }
+  #toast { top: auto; bottom: calc(env(safe-area-inset-bottom) + 190px); max-width: 90vw; white-space: normal; text-align: center; font-size: clamp(24px, 8vw, 36px); }
+  #toast .small { font-size: clamp(13px, 3.6vw, 17px); }
+  #prompt { top: auto; bottom: calc(env(safe-area-inset-bottom) + 150px); max-width: 88vw; white-space: normal; text-align: center; font-size: clamp(13px, 3.6vw, 18px); }
+  #dlg { bottom: calc(env(safe-area-inset-bottom) + 150px); width: min(320px, 92vw); padding: 8px 12px 10px; }
+  #dlg .who { font-size: clamp(16px, 4.4vw, 20px); }
+  #dlg .line { font-size: clamp(13px, 3.8vw, 17px); }
+  #dlg .opts { font-size: clamp(12px, 3.4vw, 15px); }
+  #title { padding-bottom: calc(env(safe-area-inset-bottom) + 170px); }
+  #title .t { font-size: clamp(30px, 10vw, 54px); letter-spacing: 2px; }
+  #title .k { max-width: 88vw; font-size: clamp(12px, 3.2vw, 15px); text-align: center; }
+  .pause { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  .pause-card { width: min(560px, 92vw); max-height: 100%; padding: 18px clamp(14px, 4vw, 30px) 16px; }
+  .pause .tier { font-size: clamp(30px, 9vw, 40px); letter-spacing: 4px; }
+  .pause dl { font-size: clamp(13px, 3.4vw, 16px); }
+}
+
+/* ---- Landscape phones: short viewport, collapse secondary chrome to short forms --------------- */
+@media (max-height: 480px) {
+  #mini { width: 96px; height: 96px; }
+  #obj { max-width: 44vw; }
+  #obj .sub { display: none; }
+  #obj .text { max-width: 40vw; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  #nav .trip { display: none; }
+  #nav .nm { max-width: 108px; }
+  #title { padding-bottom: calc(env(safe-area-inset-bottom) + 140px); }
+  #gauge { top: calc(env(safe-area-inset-top) + 12px); bottom: auto; }
+  #gaugeLbl { top: calc(env(safe-area-inset-top) + 26px); bottom: auto; }
+  #toast { top: auto; bottom: calc(env(safe-area-inset-bottom) + 170px); }
+}
